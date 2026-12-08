@@ -74,3 +74,9 @@
 .bg-often li{display:flex;align-items:center;gap:12px;min-height:56px;padding:8px 14px;border-top:1px solid var(--hair)}
 .bg-often li:first-child{border-top:0}
 .bg-often .dot{flex:none}
+/* cart total (estimate from last receipt prices) */
+.bg-total{margin:0 0 8px;padding:8px 2px 0}
+.bg-total p{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin:0;font-size:15px;color:var(--text-2,#6E6E73)}
+.bg-total b{font-size:22px;font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums;color:var(--text,#1D1D1F)}
+.bg-total small{display:block;margin-top:2px;font-size:12.5px;color:var(--text-3,#86868B)}
+.bg-cost{white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--text-2,#6E6E73)}
