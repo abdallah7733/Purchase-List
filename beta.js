@@ -4,6 +4,7 @@
            plus everything a receipt shows was bought after that count (count at home, go shopping, add the receipt).
    Buy   = Usual - Have, never below 0. Items you can't count (spices, dish soap…) are marked Low or Enough instead:
            Low = buy what you usually buy at once, Enough = nothing to buy.
+   Cart total = an estimate while shopping: each ticked item's amount x what one unit cost (after discount) on its newest receipt.
    Shown on Abdallah's and Maguie's profiles (they share the same counts and usual amounts; each count shows who made it),
    or on a device opened once with ?beta=1 (?beta=0 hides it). */
 (() => {
@@ -39,6 +40,7 @@ dlg.innerHTML = `<div class="shop-head">
   </div>
   <div class="shop-body" id="bgBody"></div>
   <div class="shop-foot">
+    <div class="bg-total" id="bgTotal" hidden></div>
     <button class="linkbtn shop-clear" id="bgClear" type="button" hidden>Clear ticks</button>
     <div class="dlg-btns" id="bgBtns"><button class="pill primary" id="bgDone" type="button">Done</button></div>
     <div class="dlg-btns" id="bgCountBtns" hidden><button class="pill outline" id="bgCountCancel" type="button">Cancel</button><button class="pill primary" id="bgCountSave" type="button" disabled>Save</button></div>
@@ -107,6 +109,7 @@ const roundLow = (q, u) => u === "kg" || u === "L" || u === "g" || u === "ml" ? 
 const niceDate = d => A.parseDay(d).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
 const monthName = m => A.parseDay(m + "-01").toLocaleDateString("en-GB", { month: "short", year: "numeric" });
 const money = n => Number(n).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const egp = n => `${Math.round(n).toLocaleString("en-GB")} EGP`;
 
 function allItems(){   // main list + Beta-only items
   const main = A.ITEMS.map(i => ({ id: i.id, name: i.name, unit: i.unit, cat: i.cat, no: i.no, beta: false }));
@@ -118,10 +121,13 @@ function model(){
   const months = [...new Set(receipts.map(r => monthOf(r.bought_on)))].sort(), nMonths = months.length;
   const latest = A.latest(), byItem = {};
   lines.forEach(l => { if (!l.item_key || l.app_qty == null || !rById[l.receipt_id]) return;
-    (byItem[l.item_key] = byItem[l.item_key] || []).push({ r: rById[l.receipt_id], qty: Number(l.app_qty), unit: l.app_unit }); });
+    // paid = what the line cost after its discount (Hyper One prints discounts as negative numbers; the lines add up to the receipt total)
+    const paid = l.line_total == null ? null : Number(l.line_total) + Number(l.discount || 0);
+    (byItem[l.item_key] = byItem[l.item_key] || []).push({ r: rById[l.receipt_id], qty: Number(l.app_qty), unit: l.app_unit, paid }); });
   const rows = allItems().map(it => {
     const buys = [];   // one entry per receipt (a receipt can print the same item on several lines), newest first
-    (byItem[it.id] || []).forEach(b => { const same = buys.find(x => x.r === b.r && x.unit === b.unit); if (same) same.qty += b.qty; else buys.push({ ...b }); });
+    (byItem[it.id] || []).forEach(b => { const same = buys.find(x => x.r === b.r && x.unit === b.unit);
+      if (same){ same.qty += b.qty; same.paid = same.paid == null || b.paid == null ? null : same.paid + b.paid; } else buys.push({ ...b }); });
     buys.sort((a, b) => a.r.bought_on < b.r.bought_on ? 1 : a.r.bought_on > b.r.bought_on ? -1 : b.r.id - a.r.id);
     let sum = 0, bad = 0; buys.forEach(b => { const q = conv(b.qty, b.unit, it.unit); if (q == null) bad++; else sum += q; });
     const avg = nMonths ? sum / nMonths : 0, monthsBought = new Set(buys.map(b => monthOf(b.r.bought_on))).size;
@@ -144,7 +150,12 @@ function model(){
     const once = set ? usual : perBuy || null;
     const buy = lvl === "ok" ? 0 : lvl === "low" ? (once ? roundLow(once, it.unit) : null)
       : usual == null ? null : have == null ? (h ? null : roundBuy(usual, it.unit)) : roundBuy(usual - have, it.unit);
-    return { ...it, buys, avg, perBuy, once, monthsBought, set: !!set, usual, have, haveDay, haveRaw, lvl, level, regular, buy, bad, since, added };
+    // Price: what one unit cost on the newest receipt that has it (after discount). An estimate: shelf prices move.
+    let price = null; for (const b of buys){ const q = conv(b.qty, b.unit, it.unit); if (b.paid != null && q > 0){ price = { each: b.paid / q, r: b.r }; break; } }
+    // What goes in the cart: the Buy amount, or (ticked anyway / Buy unknown) what you usually buy at once
+    const cartQty = x0 => x0 > 0 ? x0 : once || usual ? roundLow(once || usual, it.unit) : null;
+    const q = cartQty(buy), cost = price && q ? q * price.each : null;
+    return { ...it, buys, avg, perBuy, once, monthsBought, set: !!set, usual, have, haveDay, haveRaw, lvl, level, regular, buy, bad, since, added, price, cartQ: q, cost };
   });
   return { rows, months, nMonths };
 }
@@ -220,6 +231,8 @@ function detail(x, nMonths){
     </form><p class="bg-note">${esc(x.name)} is only in the Beta for now, so its count is kept here, not in the main list.</p>`
       : `<p class="bg-note">Have is the newest count: from Count at home (kept in the Beta) or from the main list, whichever is more recent. It shows who counted it.</p>`}
     ${x.since.length ? `<p class="bg-note">Have adds what your receipts show you bought after that count: ${x.since.map(b => `<b>${esc(qty(b.qty, b.unit))}</b> on ${esc(niceDate(b.r.bought_on))} (${esc(b.r.store)})`).join(", ")}.</p>` : ""}
+    <p class="bg-note">${x.price ? `Last price: <b>${esc(money(x.price.each))} EGP</b> a ${esc(x.unit)} (${esc(niceDate(x.price.r.bought_on))}, ${esc(x.price.r.store)}, after discount).${x.cost != null ? ` Estimate for ${esc(qty(x.cartQ, x.unit))}: <b>≈ ${esc(egp(x.cost))}</b>.` : ""}`
+      : "No price on your receipts yet, so it's left out of the cart total."}</p>
     ${x.level ? `<p class="bg-note">You check this one by eye in Count at home. Low means buy ${x.once ? `what you usually buy at once: <b>${esc(qty(x.once, x.unit))}</b>` : "it (no amount on your receipts yet; set a usual amount above)"}.</p>` : ""}
   </div>`;
 }
@@ -228,9 +241,10 @@ function row(x, nMonths){
   const sub = x.lvl === "low" ? `${haveTxt(x)}${x.once ? ` · usually ${qty(x.once, x.unit)} at a time` : ""}`
     : x.regular ? `Usual ${qty(x.usual, x.unit)}${x.set ? ` (set by ${setBy(x.id)})` : ""} · ${haveTxt(x) ? `Have ${haveTxt(x)}` : "Not counted yet"}`
     : x.buys.length ? `Bought once · ${niceDate(x.buys[0].r.bought_on)} · ${qty(x.buys[0].qty, x.buys[0].unit)}` : "Not on your receipts yet";
+  const showCost = x.regular && x.cost != null && (t || x.buy > 0 || x.lvl === "low");
   return `<li class="shop-item bg-item${t ? " ticked" : ""}${open ? " open" : ""}" data-id="${esc(x.id)}">
     <div class="bg-line">${x.regular ? `<button type="button" class="tick" role="checkbox" aria-checked="${t}" aria-label="${esc(x.name)} in the cart">${tickSvg}</button>` : `<span class="bg-pad"></span>`}
-      <button type="button" class="bg-open" aria-expanded="${open}"><span class="si-t"><span class="si-name" dir="auto">${esc(x.name)}${x.beta ? ` <em class="tag">New</em>` : ""}</span><span class="si-sub">${esc(sub + (t ? tickedBy(x.id) : ""))}</span></span>${x.regular ? buyCell(x) : ""}${chev}</button></div>
+      <button type="button" class="bg-open" aria-expanded="${open}"><span class="si-t"><span class="si-name" dir="auto">${esc(x.name)}${x.beta ? ` <em class="tag">New</em>` : ""}</span><span class="si-sub">${esc(sub + (t ? tickedBy(x.id) : ""))}${showCost ? ` · <span class="bg-cost">≈ ${esc(egp(x.cost))}</span>` : ""}</span></span>${x.regular ? buyCell(x) : ""}${chev}</button></div>
     ${open ? detail(x, nMonths) : ""}</li>`;
 }
 function groups(rows){
@@ -248,9 +262,19 @@ function renderGuide(body){
   $("#bgTitle").textContent = "What to buy.";
   $("#bgMeta").textContent = nMonths ? `Usual = monthly average of ${receipts.length} ${receipts.length === 1 ? "receipt" : "receipts"}, ${monthName(months[0])}${nMonths > 1 ? ` to ${monthName(months[months.length - 1])}` : ""} · ${toBuy.length} to buy${done ? ` · ${done} in the cart` : ""}` : "No receipts yet.";
   $("#bgClear").hidden = !ticks.size;
+  totals(reg, toBuy);
   body.innerHTML = `<button class="bg-countbtn" type="button"><span>Count at home<small>Before you go: update what's at home, then come back here.</small></span><span class="arch-go" aria-hidden="true">›</span></button>`
     + (reg.length ? groupHtml(groups(reg), nMonths) : `<p class="hist-empty">No regular items yet.</p>`)
     + (other.length ? `<button class="bg-more" type="button" aria-expanded="${showOther}"><span>Not bought regularly<small>${other.length} items · tap one to set a usual amount</small></span>${chev}</button>${showOther ? groupHtml(groups(other), nMonths) : ""}` : "");
+}
+/* ---------- cart total: an estimate from the newest receipt price of each item ---------- */
+function totals(reg, toBuy){
+  const el = $("#bgTotal"), cart = reg.filter(x => ticks.has(x.id));
+  const sum = xs => xs.reduce((s, x) => s + (x.cost || 0), 0), noPrice = xs => xs.filter(x => x.cost == null).length;
+  const listN = noPrice(toBuy), cartN = noPrice(cart);
+  el.hidden = !toBuy.length && !cart.length;
+  el.innerHTML = `<p><span>In the cart${cart.length ? ` · ${cart.length} ${cart.length === 1 ? "item" : "items"}` : ""}</span><b>≈ ${esc(egp(sum(cart)))}</b></p>
+    <small>Whole list ≈ ${esc(egp(sum(toBuy)))}${cartN ? ` · ${cartN} in the cart without a price` : listN ? ` · ${listN} without a price` : ""} · from your last receipt prices</small>`;
 }
 /* ---------- Count at home: one form for the regular items, saved as today's count ---------- */
 const parseQty = t => { const v = String(t).trim().replace(",", "."); if (v === "") return null; const n = Number(v); return isFinite(n) && n >= 0 && n <= 100000 ? n : NaN; };
@@ -341,6 +365,7 @@ function render(){
   seg.dataset.sel = tab; seg.querySelectorAll("button").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === tab));
   const sub = counting || (tab === "receipts" && !!receiptView);
   $("#bgBack").hidden = !sub; seg.hidden = sub; $("#bgBackLbl").textContent = counting ? "Buying guide" : "All receipts";
+  $("#bgTotal").hidden = true;   // renderGuide shows it again
   $("#bgBtns").hidden = counting; $("#bgCountBtns").hidden = !counting; if (counting) $("#bgClear").hidden = true;
   if (ok === null){ $("#bgMeta").textContent = ""; body.innerHTML = `<p class="hist-empty">Loading.</p>`; return; }
   if (!ok){ $("#bgMeta").textContent = ""; $("#bgClear").hidden = true; body.innerHTML = `<p class="hist-empty">The buying guide isn't switched on yet.<br>The rest of the app works as usual.</p>`; return; }
